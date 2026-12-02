@@ -235,7 +235,8 @@ def _lobby(store=None):
         config=GuildConfig(), store=store, ratings=types.SimpleNamespace(book=lambda: None), guild_id=1
     )
     holder = {}
-    lobby = Lobby(None, community, lambda _guild: holder["lobby"])
+    client = types.SimpleNamespace(get_guild=lambda _id: _Guild(), get_user=lambda _id: None)
+    lobby = Lobby(client, community, lambda _guild: holder["lobby"])
     holder["lobby"] = lobby
     return lobby
 
@@ -302,13 +303,19 @@ class TestQueue:
         outcome = lobby.join(_user(8), _Guild())
         assert [u.id for u in outcome.roster] == list(range(1, 9)) and lobby.line == []
 
-    def test_the_queue_lists_mentions_and_flags_the_unrated(self):
+    def test_the_queue_lists_display_names_and_flags_the_unrated(self):
         store = _Store()
         store.handles["1"] = ["h1"]
         lobby = _lobby(store)
         lobby.join(_user(1), _Guild())
         lobby.join(_user(2), _Guild())
-        assert lobby._embed().description.startswith("• <@1>\n• <@2> *(unrated)*")
+        assert lobby._embed().description.startswith("• p1\n• p2 *(unrated)*")
+
+    def test_a_name_that_cannot_be_found_falls_back_to_a_mention(self):
+        lobby = _lobby()
+        lobby.client = types.SimpleNamespace(get_guild=lambda _id: None, get_user=lambda _id: None)
+        lobby.line = ["7"]
+        assert lobby._embed().description.startswith("• <@7>")
 
     def test_a_restart_keeps_the_line(self):
         lobby = _lobby()
@@ -417,8 +424,8 @@ class TestDuringAGame:
         lobby.leave("3")
         lobby.join(_user(101), _Guild())
         fields = {f.name: f.value for f in lobby._embed().fields}
-        assert fields["Sitting out next game"] == "<@3>"
-        assert fields["In line for a spot"] == "1. <@101>"
+        assert fields["Sitting out next game"] == "p3"
+        assert fields["In line for a spot"] == "1. p101"
 
     def test_waiting_in_line_does_not_time_out_during_a_game(self):
         lobby = _lobby()

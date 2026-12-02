@@ -682,11 +682,11 @@ def meeting_point(channel: str | None, region: str) -> str | None:
 def queue_status(
     entries: list[tuple[str, bool]], target: int, timeout_minutes: int | None = None, meet: str | None = None
 ) -> discord.Embed:
-    """The queue with no game on. `entries` is (Discord id, has played here)
-    in join order; mentions in an embed render as names and never ping."""
+    """The queue with no game on. `entries` is (display name, has played
+    here) in join order."""
     embed = discord.Embed(title="Matchmaking Queue", color=ACCENT)
     if entries:
-        embed.description = "\n".join(f"• <@{uid}>{'' if rated else ' *(unrated)*'}" for uid, rated in entries)
+        embed.description = "\n".join(f"• {name}{'' if rated else ' *(unrated)*'}" for name, rated in entries)
     else:
         embed.description = "*Queue is empty. Click **Join** to get in.*"
     if meet:
@@ -724,7 +724,7 @@ def proposed_match(
     return embed
 
 
-def current_lineup(roster_ids: list[str]) -> discord.Embed:
+def current_lineup(roster: list[str]) -> discord.Embed:
     """The roster in play when a restart lost its team split. Goes out with
     the lobby buttons, whose New teams splits it again."""
     embed = discord.Embed(
@@ -732,7 +732,7 @@ def current_lineup(roster_ids: list[str]) -> discord.Embed:
         description="I lost the team split in my last restart — 🔀 **New teams** splits this roster again.",
         color=ACCENT,
     )
-    embed.add_field(name="Playing", value=" ".join(f"<@{uid}>" for uid in roster_ids), inline=False)
+    embed.add_field(name="Playing", value=", ".join(roster), inline=False)
     return embed
 
 
@@ -741,17 +741,17 @@ LINE_FIELD = "In line for a spot"
 
 
 def with_lineup_changes(embed: discord.Embed, sitting_out: list[str], line: list[str]) -> discord.Embed:
-    """Replace the sitting-out / line fields, on a fresh or read-back embed.
-    Embed mentions never ping."""
+    """Replace the sitting-out / line fields (display names), on a fresh or
+    read-back embed."""
     # "Waitlist" is the line's name on messages posted before it had this one.
     keep = [f for f in embed.fields if f.name not in (SITTING_OUT_FIELD, LINE_FIELD, "Waitlist")]
     embed.clear_fields()
     for f in keep:
         embed.add_field(name=f.name, value=f.value, inline=f.inline)
     if sitting_out:
-        embed.add_field(name=SITTING_OUT_FIELD, value=" ".join(f"<@{uid}>" for uid in sitting_out), inline=False)
+        embed.add_field(name=SITTING_OUT_FIELD, value=", ".join(sitting_out), inline=False)
     if line:
-        value = "\n".join(f"{i}. <@{uid}>" for i, uid in enumerate(line, 1))
+        value = "\n".join(f"{i}. {name}" for i, name in enumerate(line, 1))
         embed.add_field(name=LINE_FIELD, value=value, inline=False)
     return embed
 

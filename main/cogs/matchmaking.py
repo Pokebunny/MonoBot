@@ -289,6 +289,16 @@ class Lobby:
             return self.members[uid]
         return guild.get_member(int(uid)) if guild is not None else None
 
+    def name_of(self, uid: str) -> str:
+        """Plain display name for the lobby embeds: an embed mention of someone
+        the viewer's client hasn't cached renders as a raw id."""
+        if self.community.guild_id is not None:
+            guild = self.client.get_guild(self.community.guild_id)
+        else:
+            guild = self.message.guild if self.message is not None else None
+        user = self._user(uid, guild) or self.client.get_user(int(uid))
+        return discord.utils.escape_markdown(user.display_name) if user is not None else f"<@{uid}>"
+
     def resolve_roster(self, guild: discord.Guild | None) -> list[discord.abc.User]:
         """The stored roster as users. Empty if it can't be fully resolved --
         re-teaming a partial roster would silently drop players."""
@@ -521,12 +531,15 @@ class Lobby:
     def lineup_embed(self, embed: discord.Embed) -> discord.Embed:
         """`embed` with who's sitting out and who's in line under it. With no
         game on the line is the queue, which the queue message lists itself."""
-        return match_embeds.with_lineup_changes(embed, self.sitting_out, self.line if self.game_active() else [])
+        line = self.line if self.game_active() else []
+        return match_embeds.with_lineup_changes(
+            embed, [self.name_of(u) for u in self.sitting_out], [self.name_of(u) for u in line]
+        )
 
     def _embed(self) -> discord.Embed:
         """The lobby as it stands: the queue, or the teams while a game is on."""
         if not self.game_active():
-            entries = [(uid, self.has_played(uid)) for uid in self.line]
+            entries = [(self.name_of(uid), self.has_played(uid)) for uid in self.line]
             return match_embeds.queue_status(
                 entries, QUEUE_TARGET, self.config.queue_timeout_minutes, self.meeting_point()
             )
@@ -537,7 +550,7 @@ class Lobby:
         elif self.message is not None and self.message.embeds:
             base = self.message.embeds[0]  # a restart lost the split; keep the teams already shown
         else:
-            base = match_embeds.current_lineup(self.stored_roster_ids())
+            base = match_embeds.current_lineup([self.name_of(u) for u in self.stored_roster_ids()])
         return self.lineup_embed(base)
 
     def _view(self) -> LobbyView:

@@ -611,6 +611,106 @@ class TestRestart:
         run(lobby.restore_message())
         assert lobby.message is None and lobby.store.meta[QUEUE_MSG_META_KEY] == ""
 
+    def test_a_failed_fetch_keeps_the_pointer_and_retries(self):
+        lobby = _lobby()
+        lobby.store.set_meta(QUEUE_MSG_META_KEY, "9:42")
+        message = _Message(42)
+        replies = [_http_error(discord.DiscordServerError), message]
+
+        async def fetch(ref):
+            reply = replies.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        lobby._fetch_message_ref = fetch
+        run(lobby.restore_message())
+        assert lobby.message is None and lobby.store.meta[QUEUE_MSG_META_KEY] == "9:42"
+        lobby.join(_user(1), _Guild())
+        run(lobby._refresh())
+        assert lobby.message is message and message.edits
+
+
+def _http_error(kind):
+    return kind(types.SimpleNamespace(status=503 if kind is discord.DiscordServerError else 404, reason=""), "")
+
+
+class _FailingMessage(_Message):
+    def __init__(self, id, error):
+        super().__init__(id)
+        self.error = error
+
+    async def edit(self, **kwargs):
+        raise self.error
+
+
+class TestLobbyEditFailures:
+    def _lobby_with(self, message):
+        lobby = _lobby()
+        lobby.message = message
+        lobby.store.set_meta(QUEUE_MSG_META_KEY, f"9:{message.id}")
+        return lobby
+
+    def test_a_transient_failure_keeps_the_lobby_message(self):
+        message = _FailingMessage(1, _http_error(discord.DiscordServerError))
+        lobby = self._lobby_with(message)
+        run(lobby._refresh())
+        assert lobby.message is message and lobby.store.meta[QUEUE_MSG_META_KEY] == "9:1"
+
+    def test_a_deleted_message_is_forgotten(self):
+        lobby = self._lobby_with(_FailingMessage(1, _http_error(discord.NotFound)))
+        run(lobby._refresh())
+        assert lobby.message is None and lobby.store.meta[QUEUE_MSG_META_KEY] == ""
+
+    def test_a_press_on_the_lobby_message_picks_it_back_up(self):
+        lobby = _lobby()
+        lobby.store.set_meta(QUEUE_MSG_META_KEY, "9:1")
+        interaction = _Interaction(1, message=_Message(1))
+        run(lobby.handle_join(interaction))
+        assert lobby.message is interaction.message and interaction.response.edited
+
+
+class TestSessionClock:
+    def _played(self, lobby, uids, minutes_ago=1):
+        for u in uids:
+            lobby.store.handles[str(u)] = {f"h{u}"}
+        ended = discord.utils.utcnow() - dt.timedelta(minutes=minutes_ago)
+        return {f"h{u}" for u in uids}, ended
+
+    def test_a_roster_game_restarts_the_clock(self):
+        lobby = _lobby()
+        _game_on(lobby, minutes_ago=ACTIVE_GAME_MINUTES - 5)
+        run(lobby.note_game(*self._played(lobby, range(8))))
+        posted = dt.datetime.fromisoformat(lobby.store.meta[MATCH_POSTED_AT_META_KEY])
+        assert discord.utils.utcnow() - posted < dt.timedelta(minutes=1)
+
+    def test_a_session_that_ran_out_mid_game_comes_back(self):
+        lobby = _lobby()
+        lobby.message = _Message(1)
+        _game_on(lobby, minutes_ago=ACTIVE_GAME_MINUTES + 10)
+        lobby.was_active = False
+        run(lobby.note_game(*self._played(lobby, range(8), minutes_ago=2)))
+        assert lobby.game_active() and lobby.message.edits
+
+    def test_other_players_games_dont_count(self):
+        lobby = _lobby()
+        _game_on(lobby, minutes_ago=ACTIVE_GAME_MINUTES + 10)
+        run(lobby.note_game(*self._played(lobby, range(10, 18))))
+        assert not lobby.game_active()
+
+    def test_a_late_upload_doesnt_count(self):
+        lobby = _lobby()
+        _game_on(lobby, minutes_ago=ACTIVE_GAME_MINUTES + 10)
+        run(lobby.note_game(*self._played(lobby, range(8), minutes_ago=ACTIVE_GAME_MINUTES + 20)))
+        assert not lobby.game_active()
+
+    def test_an_ended_session_stays_ended(self):
+        lobby = _lobby()
+        _game_on(lobby)
+        lobby.store.set_meta(MATCH_POSTED_AT_META_KEY, "")
+        run(lobby.note_game(*self._played(lobby, range(8))))
+        assert not lobby.game_active()
+
 
 class TestSlashQueue:
     def test_a_slash_lobby_is_held_as_the_bots_own_message(self):

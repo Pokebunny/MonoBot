@@ -2,6 +2,7 @@
 inference is unsure. Zips are previewed and added on an admin's say-so."""
 
 import asyncio
+import datetime
 import logging
 import os
 import tempfile
@@ -548,9 +549,10 @@ class Replays(CommunityCog):
         # its summary is the message the players are looking at between games.
         matchmaking = self.client.get_cog("Matchmaking")
         lobby = matchmaking.lobby_for(self.community) if matchmaking else None
-        next_view = (
-            lobby.next_game_view({p.toon_handle for p in match.players}) if lobby and from_guild is None else None
-        )
+        handles = {p.toon_handle for p in match.players}
+        if lobby:
+            await lobby.note_game(handles, match.played_at + datetime.timedelta(seconds=match.duration_seconds))
+        next_view = lobby.next_game_view(handles) if lobby and from_guild is None else None
         if next_view is not None:
             embed = lobby.lineup_embed(embed)
         # Summary first (granting takes seconds); grant in a finally so a

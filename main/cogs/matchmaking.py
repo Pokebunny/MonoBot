@@ -4,7 +4,8 @@ into the most balanced teams.
 Join means "I want to play", Leave "I'm out". With no game on, the eighth Join
 forms a match. During a session Join takes the next open spot and Leave sits
 out the next game, swapped at the next re-team. A session ends on End session
-or after ACTIVE_GAME_MINUTES without a re-team, and the line becomes the queue.
+or after ACTIVE_GAME_MINUTES without a re-team or a game stored, and the line
+becomes the queue.
 One Lobby per community; interaction callbacks share one thread, so no locks.
 """
 
@@ -43,7 +44,8 @@ MATCH_ROSTER_META_KEY = "match_roster"
 SITTING_OUT_META_KEY = "match_sitting_out"
 LINE_META_KEY = "match_waitlist"
 
-# ISO UTC; a recent post means a session is on.
+# ISO UTC: when teams went up or the roster's latest game was stored. Recent
+# means a session is on.
 MATCH_POSTED_AT_META_KEY = "match_posted_at"
 
 # A long game plus the gap before a re-team.
@@ -269,8 +271,8 @@ class Lobby:
         return self._stored_ids(MATCH_ROSTER_META_KEY)
 
     def game_active(self) -> bool:
-        """Whether a group is mid-session: teams went up within the last
-        ACTIVE_GAME_MINUTES."""
+        """Whether a group is mid-session: teams went up, or the roster stored
+        a game, within the last ACTIVE_GAME_MINUTES."""
         posted = self.store.get_meta(MATCH_POSTED_AT_META_KEY)
         if not posted or not self.stored_roster_ids():
             return False
@@ -557,16 +559,46 @@ class Lobby:
         return LobbyView(self.lobby_for, teams=self.game_active())
 
     def _is_lobby_message(self, message) -> bool:
-        return self.message is not None and message is not None and message.id == self.message.id
+        if message is None:
+            return False
+        if self.message is None and f"{message.channel.id}:{message.id}" == self.store.get_meta(QUEUE_MSG_META_KEY):
+            self.message = message  # a press on the lobby message picks it back up
+        return self.message is not None and message.id == self.message.id
+
+    def _forget_message(self):
+        self.message = None
+        self.store.set_meta(QUEUE_MSG_META_KEY, "")
+
+    async def _reattach(self) -> bool:
+        """Whether the lobby message is in hand, fetching it from its pointer if
+        not. Only a message that's gone drops the pointer: a transient failure
+        leaves it for the next try, or the lobby would stop redrawing for good."""
+        if self.message is not None:
+            return True
+        ref = self.store.get_meta(QUEUE_MSG_META_KEY)
+        if not ref:
+            return False
+        try:
+            message = await self._fetch_message_ref(ref)
+        except discord.HTTPException:
+            logger.warning("Couldn't fetch the lobby message %s; will retry", ref, exc_info=True)
+            return False
+        if message is None:
+            self._forget_message()
+            return False
+        self.message = message
+        return True
 
     async def _refresh(self, skip: discord.Message | None = None):
         """Redraw the lobby message and recent summaries' lineups, except `skip`."""
-        if self.message is not None and not (skip is not None and self.message.id == skip.id):
+        if await self._reattach() and not (skip is not None and self.message.id == skip.id):
             try:
                 await self.message.edit(embed=self._embed(), view=self._view())
+            except discord.NotFound, discord.Forbidden:
+                logger.info("Lobby message %s is gone", self.message.id)
+                self._forget_message()
             except discord.HTTPException:
-                self.message = None
-                self.store.set_meta(QUEUE_MSG_META_KEY, "")
+                logger.warning("Lobby message edit failed; keeping it", exc_info=True)
         for message in self.lineup_messages:
             if not message.embeds or (skip is not None and message.id == skip.id):
                 continue
@@ -588,15 +620,16 @@ class Lobby:
                 await previous.delete()
             except discord.HTTPException:
                 pass
-        elif (old := await self._fetch_message_ref(old_ref)) is not None:
+        else:
             try:
-                await old.delete()
+                if (old := await self._fetch_message_ref(old_ref)) is not None:
+                    await old.delete()
             except discord.HTTPException:
                 pass
 
     async def _fetch_message_ref(self, ref: str) -> discord.Message | None:
         """The message a stored "<channel_id>:<message_id>" pointer names, or
-        None if it's gone or unreachable."""
+        None if it's gone. Raises HTTPException on a failure that may pass."""
         try:
             channel_id, message_id = (int(part) for part in ref.split(":"))
         except ValueError:
@@ -606,23 +639,14 @@ class Lobby:
             if channel is None:
                 channel = await self.client.fetch_channel(channel_id)
             return await channel.fetch_message(message_id)
-        except discord.HTTPException:
+        except discord.NotFound, discord.Forbidden:
             return None
 
     async def restore_message(self):
         """After a restart, pick the lobby message back up so it stays live and
         current. On a gateway reconnect the live one is still in hand."""
-        if self.message is not None:
-            return
-        ref = self.store.get_meta(QUEUE_MSG_META_KEY)
-        if not ref:
-            return
-        message = await self._fetch_message_ref(ref)
-        if message is None:
-            self.store.set_meta(QUEUE_MSG_META_KEY, "")
-            return
-        self.message = message
-        await self._refresh()
+        if self.message is None and await self._reattach():
+            await self._refresh()
 
     async def open_queue(self, ctx):
         """!queue: move the lobby to the bottom of chat. No role ping."""
@@ -870,13 +894,35 @@ class Lobby:
             cleanup.append(self._refresh(skip=message))
         await asyncio.gather(*cleanup)
 
-    def next_game_view(self, handles: set[str]) -> LobbyView | None:
-        """Lobby buttons if at least half the live roster played this game."""
+    def _roster_played(self, handles: set[str]) -> bool:
+        """Whether at least half the live roster played a game with these accounts."""
         roster = self.stored_roster_ids()
-        if not roster:
-            return None
         played = sum(1 for uid in roster if handles & set(self.store.handles_for(uid)))
-        return LobbyView(self.lobby_for) if played * 2 >= len(roster) else None
+        return bool(roster) and played * 2 >= len(roster)
+
+    def next_game_view(self, handles: set[str]) -> LobbyView | None:
+        """Lobby buttons if the live roster played this game."""
+        return LobbyView(self.lobby_for) if self._roster_played(handles) else None
+
+    async def note_game(self, handles: set[str], ended_at: dt.datetime):
+        """A just-played game by the live roster keeps its session on, so a
+        group playing on with the same teams isn't dropped to the queue
+        mid-game. A late upload (ended before the teams went up, or long ago)
+        doesn't count, nor does a session someone ended."""
+        posted = self.store.get_meta(MATCH_POSTED_AT_META_KEY)
+        if not posted or not self._roster_played(handles):
+            return
+        now = discord.utils.utcnow()
+        if ended_at.tzinfo is None:
+            ended_at = ended_at.replace(tzinfo=dt.UTC)
+        if ended_at < dt.datetime.fromisoformat(posted) or now - ended_at > dt.timedelta(minutes=ACTIVE_GAME_MINUTES):
+            return
+        revived = not self.game_active()
+        self.store.set_meta(MATCH_POSTED_AT_META_KEY, now.isoformat())
+        if revived:
+            logger.info("Session back on: its roster stored a game (community %s)", self.community.guild_id)
+            self.was_active = True
+            await self._refresh()
 
 
 class Matchmaking(commands.Cog):

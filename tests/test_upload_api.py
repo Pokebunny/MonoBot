@@ -16,6 +16,9 @@ from conftest import make_player
 from models.config import BotConfig
 from test_storage import _match
 
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "uploader"))
+import monobot_uploader  # noqa: E402
+
 BGH, MONO = 111, 222
 ROSTER = ["A0", "A1", "A2", "A3", "B0", "B1", "B2", "B3"]
 UPLOADER = "5000"
@@ -130,6 +133,14 @@ def test_a_first_request_gets_a_token(bot):
     assert "--token" in _uploadtoken(bot, uid="5001")
 
 
+def test_the_setup_code_holds_the_server_and_token(bot):
+    bot.communities.config.upload_api.public_url = "https://up.example"
+    reply = _uploadtoken(bot, "new")
+    code = next(line for line in reply.splitlines() if line.startswith("MB1-"))
+    server, token = monobot_uploader.parse_setup(code)
+    assert server == "https://up.example" and _call(bot, "GET", "/v1/me", token)[0] == 200
+
+
 def test_a_game_with_six_bgh_members_goes_to_bgh(bot, monkeypatch):
     bot.guilds[BGH].member_ids = {1000 + i for i in range(6)}
     status, body = _upload(bot, monkeypatch, _match())
@@ -157,9 +168,6 @@ def test_a_second_recording_is_a_quiet_duplicate(bot, monkeypatch):
 
 
 def test_the_desktop_uploader_speaks_this_api(bot, monkeypatch):
-    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "uploader"))
-    import monobot_uploader
-
     names = []
     monkeypatch.setattr(replays, "_parse_bytes", lambda _data, name: names.append(name) or _match())
 

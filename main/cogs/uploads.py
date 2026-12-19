@@ -6,6 +6,7 @@ GET /v1/me checks a token. Games land in upload_api.default_guild_id's
 community unless Replays.route sends them elsewhere."""
 
 import asyncio
+import base64
 import logging
 import os
 import urllib.parse
@@ -24,7 +25,15 @@ MAX_REPLAY_BYTES = 10 * 1024 * 1024
 MAX_CONCURRENT_PARSES = 2
 BAD_TOKEN = {"error": "unknown token; get a new one with /uploadtoken new"}
 UPLOADER_DOWNLOAD = "https://raw.githubusercontent.com/Pokebunny/MonoBot/main/uploader/monobot_uploader.py"
+# Built and released by .github/workflows/uploader-release.yml.
+UPLOADER_APP = "https://github.com/Pokebunny/MonoBot/releases/latest/download/MonoBotUploader.exe"
 UPLOADER_README = "https://github.com/Pokebunny/MonoBot/blob/main/uploader/README.md"
+
+
+def setup_code(server: str, token: str) -> str:
+    """Server and token as one paste for the uploader app; its
+    monobot_uploader.parse_setup reads it."""
+    return "MB1-" + base64.urlsafe_b64encode(f"{server} {token}".encode()).decode().rstrip("=")
 
 
 def upload_community(client):
@@ -125,29 +134,39 @@ class Uploads(commands.Cog):
         if config.port is None:
             await ctx.send("The replay upload API isn't turned on for this bot.")
             return
-        links = (
-            f"Download the uploader (right-click → Save link as): <{UPLOADER_DOWNLOAD}>\n"
+        downloads = (
+            f"Windows app: <{UPLOADER_APP}>\n"
+            f"Python script, for Mac (right-click → Save link as): <{UPLOADER_DOWNLOAD}>\n"
             f"Setup help: <{UPLOADER_README}>\n"
         )
         # Tokens are stored hashed, so an existing one can't be shown again;
         # replacing it unasked would break the uploader already running on it.
         if action is None and store.has_upload_token(uid):
             await ctx.send(
-                "You already have an uploader token, and the uploader saved it — in its folder, "
-                "`python monobot_uploader.py` is all you need.\n"
-                + links
-                + "New computer or lost it? `/uploadtoken new` makes a fresh token (the old one stops working).",
+                "You already have an uploader token, and the uploader saved it: the Windows app is in your "
+                "tray and starts with Windows; with the script, `python monobot_uploader.py` in its folder "
+                "is all you need.\n"
+                + downloads
+                + "New computer or lost it? `/uploadtoken new` makes a fresh one (the old one stops working).",
                 ephemeral=True,
             )
             return
         token = store.new_upload_token(uid)
-        server = config.public_url or "<ask an admin for the server address>"
-        text = (
-            "Your replay uploader token (it replaces any earlier one; keep it private):\n"
-            f"```\npython monobot_uploader.py --server {server} --token {token}\n```"
-            + links
-            + "Run the command in the folder you saved it to. `/uploadtoken revoke` turns the token off."
-        )
+        if config.public_url:
+            setup = (
+                "Your uploader setup code (keep it private; it replaces any earlier one):\n"
+                f"```\n{setup_code(config.public_url, token)}\n```"
+                "**Windows:** run the app and paste the code. If Windows says it protected your PC, click "
+                "**More info → Run anyway**. It sits in the tray, starts with Windows and updates itself.\n"
+                "**Mac / Python:** run this in the script's folder:\n"
+                f"```\npython monobot_uploader.py --server {config.public_url} --token {token}\n```"
+            )
+        else:
+            setup = (
+                "Your uploader token (keep it private; it replaces any earlier one):\n"
+                f"```\npython monobot_uploader.py --server <ask an admin for the server address> --token {token}\n```"
+            )
+        text = setup + downloads + "`/uploadtoken revoke` turns the token off."
         if ctx.interaction is not None:
             await ctx.send(text, ephemeral=True)
             return

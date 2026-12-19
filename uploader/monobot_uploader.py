@@ -8,9 +8,10 @@ library only, so it runs on any Python 3.10+.
 
 Get the command (token included) from the bot with /uploadtoken. The bot
 decides which server a game belongs to; this only finds and sends files.
-See README.md."""
+The Windows app (app.py) wraps this module. See README.md."""
 
 import argparse
+import base64
 import bz2
 import glob
 import hashlib
@@ -37,7 +38,12 @@ SETTLE_SECONDS = 5
 # The server refuses bigger (real replays are 0.1-2 MB).
 MAX_BYTES = 10 * 1024 * 1024
 RETRY_DELAYS = (5, 30, 120)
-USER_AGENT = "MonoBotUploader/2"
+# The app's release tag is uploader-v<VERSION>; CI checks they match.
+VERSION = "2.0.0"
+USER_AGENT = f"MonoBotUploader/{VERSION}"
+# A setup code is the server and token in one paste: SETUP_CODE_PREFIX +
+# base64url("<server> <token>"). The bot's /uploadtoken makes them.
+SETUP_CODE_PREFIX = "MB1-"
 
 
 class BadToken(Exception):
@@ -259,6 +265,44 @@ def replay_folders(roots: list[str]) -> list[str]:
     return sorted(set(folders))
 
 
+def parse_setup(text: str) -> tuple[str, str] | None:
+    """(server, token) from a setup code or the old `--server X --token Y`
+    command, or None if the text holds neither."""
+    text = text.strip().strip("`").strip()
+    if text.startswith(SETUP_CODE_PREFIX):
+        try:
+            code = text[len(SETUP_CODE_PREFIX) :].split()[0]
+            server, token = base64.urlsafe_b64decode(code + "=" * (-len(code) % 4)).decode().split(" ")
+        except (ValueError, IndexError):
+            return None
+        return (server, token) if server.startswith("http") and token else None
+    words = text.split()
+    try:
+        server, token = words[words.index("--server") + 1], words[words.index("--token") + 1]
+    except (ValueError, IndexError):
+        return None
+    return server, token
+
+
+def setup_logging(console: bool) -> None:
+    """Log to LOG_PATH, and to the console if there is one."""
+    handlers: list[logging.Handler] = [
+        logging.handlers.RotatingFileHandler(LOG_PATH, maxBytes=1_000_000, backupCount=1, encoding="utf-8")
+    ]
+    if console and sys.stderr is not None:
+        handlers.append(logging.StreamHandler())
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%Y-%m-%d %H:%M:%S", handlers=handlers
+    )
+
+
+def backfill(config: dict, days: float | None = None) -> None:
+    """Also send replays from the last `days` days, or all of them. Only
+    possible monobattles go, and the bot skips games it already has."""
+    start = 0 if days is None else time.time() - days * 86400
+    config["since"] = min(config.get("since", time.time()), start)
+
+
 def load_json(path: str) -> dict:
     try:
         with open(path, encoding="utf-8") as f:
@@ -317,12 +361,18 @@ def describe(result: dict) -> str:
 
 
 class Uploader:
-    def __init__(self, config: dict, config_path: str = CONFIG_PATH, post=None):
+    def __init__(self, config: dict, config_path: str = CONFIG_PATH, post=None, on_result=None):
         self.config = config
         self.config_path = config_path
         self.post = post or post_replay
+        # Called with (file name, what happened) after each answered upload.
+        self.on_result = on_result
         self.uploaded: set[str] = set(config.get("uploaded", []))
         self.sizes: dict[str, int] = {}  # path -> size at the last scan
+        # path -> size once dealt with this run, so a backfill's thousands of
+        # files aren't re-read every scan. `uploaded` covers restarts.
+        self.handled: dict[str, int] = {}
+        self.unsaved = False
 
     def folders(self) -> list[str]:
         return self.config.get("folders") or replay_folders(default_replay_roots())
@@ -340,7 +390,7 @@ class Uploader:
                     stat = os.stat(path)
                 except OSError:
                     continue
-                if stat.st_mtime < since:
+                if stat.st_mtime < since or self.handled.get(path) == stat.st_size:
                     continue
                 settled = self.sizes.get(path) == stat.st_size and now - stat.st_mtime >= SETTLE_SECONDS
                 self.sizes[path] = stat.st_size
@@ -352,31 +402,47 @@ class Uploader:
         """Send what's new; returns how many the server answered. Raises
         BadToken if the server refuses the token."""
         sent = 0
-        for path in self.candidates():
-            try:
-                with open(path, "rb") as f:
-                    data = f.read()
-            except OSError:
-                logger.warning("Could not read %s", path)
-                continue
-            digest = hashlib.sha256(data).hexdigest()
-            if digest in self.uploaded:
-                continue
-            if len(data) > MAX_BYTES:
-                logger.warning("Skipping %s: too big (%d bytes)", path, len(data))
-                self._remember(digest)
-                continue
-            send, why = worth_sending(data)
-            if not send:
-                logger.info("%s: skipped, not a monobattle (%s)", os.path.basename(path), why)
-                self._remember(digest)
-                continue
-            result = self._send(path, data)
-            if result is not None:
-                logger.info("%s: %s", os.path.basename(path), describe(result))
-                self._remember(digest)
-                sent += 1
+        try:
+            for path in self.candidates():
+                sent += self._handle(path)
+        finally:
+            self._save()
         return sent
+
+    def _handle(self, path: str) -> int:
+        """1 if the server answered for this file, else 0."""
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+        except OSError:
+            logger.warning("Could not read %s", path)
+            return 0
+        self.handled[path] = len(data)
+        digest = hashlib.sha256(data).hexdigest()
+        if digest in self.uploaded:
+            return 0
+        if len(data) > MAX_BYTES:
+            logger.warning("Skipping %s: too big (%d bytes)", path, len(data))
+            self._remember(digest)
+            return 0
+        send, why = worth_sending(data)
+        if not send:
+            logger.info("%s: skipped, not a monobattle (%s)", os.path.basename(path), why)
+            self._remember(digest)
+            return 0
+        try:
+            result = self._send(path, data)
+        except BadToken:
+            del self.handled[path]  # try it again once there's a good token
+            raise
+        if result is not None:
+            logger.info("%s: %s", os.path.basename(path), describe(result))
+            if self.on_result is not None:
+                self.on_result(os.path.basename(path), describe(result))
+            self._remember(digest)
+            self._save()
+            return 1
+        return 0
 
     def _send(self, path: str, data: bytes) -> dict | None:
         for delay in (*RETRY_DELAYS, None):
@@ -400,8 +466,14 @@ class Uploader:
 
     def _remember(self, digest: str) -> None:
         self.uploaded.add(digest)
-        self.config["uploaded"] = sorted(self.uploaded)
-        save_json(self.config_path, self.config)
+        self.unsaved = True
+
+    def _save(self) -> None:
+        # Once per scan (and per upload), not per file: a backfill skips thousands.
+        if self.unsaved:
+            self.config["uploaded"] = sorted(self.uploaded)
+            save_json(self.config_path, self.config)
+            self.unsaved = False
 
 
 def main(argv=None) -> int:
@@ -414,14 +486,7 @@ def main(argv=None) -> int:
     parser.add_argument("--config", default=CONFIG_PATH, help=f"settings file (default {CONFIG_PATH})")
     args = parser.parse_args(argv)
     # Also a file, since pythonw (run at login, no window) has no console.
-    handlers: list[logging.Handler] = [
-        logging.handlers.RotatingFileHandler(LOG_PATH, maxBytes=1_000_000, backupCount=1, encoding="utf-8")
-    ]
-    if sys.stderr is not None:
-        handlers.append(logging.StreamHandler())
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%Y-%m-%d %H:%M:%S", handlers=handlers
-    )
+    setup_logging(console=True)
 
     config = load_json(args.config)
     if args.server:
@@ -432,10 +497,14 @@ def main(argv=None) -> int:
         config["folders"] = args.folder
     if not (config.get("server_url") and config.get("token")):
         parser.error("no server/token saved yet: run the command /uploadtoken gives you")
-    # Only games from here on: the first run doesn't send years of history.
+    if "since" not in config and args.backfill_days is None and sys.stdin is not None and sys.stdin.isatty():
+        answer = input("Upload all your existing monobattle replays too? [y/N] ")
+        if answer.strip().lower().startswith("y"):
+            backfill(config)
+    # Otherwise only games from here on.
     config.setdefault("since", time.time())
     if args.backfill_days is not None:
-        config["since"] = min(config["since"], time.time() - args.backfill_days * 86400)
+        backfill(config, args.backfill_days)
     save_json(args.config, config)
 
     try:

@@ -1,0 +1,4 @@
+# Build-only dependencies of the Windows app (app.py); the script needs none.
+pyinstaller==6.22.3
+pystray==0.19.5
+pillow==13.0.0

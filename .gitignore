@@ -12,3 +12,7 @@ main/resources/guilds/
 /.claude/settings.local.json
 main/resources/*.db.log
 /sc2mod/build/
+/uploader/build/
+/uploader/dist/
+/uploader/icon.ico
+/uploader/*.spec

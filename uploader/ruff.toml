@@ -1,0 +1,3 @@
+# The uploader runs on players' own Python, 3.10 or later.
+extend = "../pyproject.toml"
+target-version = "py310"

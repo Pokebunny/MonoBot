@@ -1,12 +1,16 @@
 """The desktop uploader (uploader/): which files it sends, and only once."""
 
+import hashlib
 import os
 import sys
 import time
 
+import pytest
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "uploader"))
 
 import monobot_uploader  # noqa: E402
+import updater  # noqa: E402
 from monobot_uploader import Uploader, peek, replay_folders, worth_sending  # noqa: E402
 
 REAL_REPLAY = os.path.join(
@@ -127,3 +131,87 @@ def test_remembers_uploads_across_restarts(tmp_path):
     again.scan()
     again.scan()
     assert sent_again == []
+
+
+def test_a_handled_file_is_not_read_again(tmp_path, monkeypatch):
+    folder = _folder(tmp_path)
+    _write(folder, "Monobattle (1).SC2Replay")
+    uploader, _ = _uploader(tmp_path, folder, since=0)
+    uploader.scan()
+    uploader.scan()
+    opened = []
+    real_open = open
+    monkeypatch.setattr("builtins.open", lambda path, *a, **k: opened.append(path) or real_open(path, *a, **k))
+    uploader.scan()
+    assert not [p for p in opened if str(p).endswith(".SC2Replay")]
+
+
+def test_a_refused_token_leaves_the_file_for_later(tmp_path):
+    folder = _folder(tmp_path)
+    _write(folder, "Monobattle (1).SC2Replay")
+    uploader, sent = _uploader(tmp_path, folder, since=0)
+    good_post = uploader.post
+
+    def refuse(*_args):
+        raise monobot_uploader.BadToken()
+
+    uploader.post = refuse
+    uploader.scan()
+    with pytest.raises(monobot_uploader.BadToken):
+        uploader.scan()
+    uploader.post = good_post
+    uploader.scan()
+    assert sent == ["Monobattle (1).SC2Replay"]
+
+
+def test_backfill_reaches_back_to_every_replay():
+    config = {"since": time.time()}
+    monobot_uploader.backfill(config)
+    assert config["since"] == 0
+
+
+def test_the_old_command_still_sets_up():
+    command = "python monobot_uploader.py --server https://x.example --token abc"
+    assert monobot_uploader.parse_setup(command) == ("https://x.example", "abc")
+    assert monobot_uploader.parse_setup("hello") is None
+    assert monobot_uploader.parse_setup("MB1-!!!") is None
+
+
+# -- the Windows app's updater ---------------------------------------------------
+
+
+def _release(tag, files=("MonoBotUploader.exe", "MonoBotUploader.exe.sha256"), **extra):
+    assets = [{"name": f, "browser_download_url": f"https://dl/{tag}/{f}"} for f in files]
+    return {"tag_name": tag, "assets": assets, **extra}
+
+
+def test_the_newest_complete_uploader_release_wins():
+    releases = [
+        _release("uploader-v2.0.0"),
+        _release("uploader-v2.10.0"),
+        _release("uploader-v3.0.0", prerelease=True),
+        _release("uploader-v2.11.0", files=("MonoBotUploader.exe",)),
+        _release("v9.9.9"),
+    ]
+    assert updater.newest_release(releases).version == (2, 10, 0)
+
+
+def test_a_download_must_match_its_hash(tmp_path, monkeypatch):
+    exe = tmp_path / "MonoBotUploader.exe"
+    release = updater.newest_release([_release("uploader-v9.0.0")])
+    files = {release.exe_url: b"new exe", release.sha_url: b"0" * 64 + b"  MonoBotUploader.exe\n"}
+    monkeypatch.setattr(updater, "_get", lambda url, *_a, **_k: files[url])
+    with pytest.raises(ValueError):
+        updater.download(release, str(exe), "ua")
+    files[release.sha_url] = hashlib.sha256(b"new exe").hexdigest().encode()
+    assert open(updater.download(release, str(exe), "ua"), "rb").read() == b"new exe"
+
+
+def test_swap_puts_the_new_exe_in_place(tmp_path):
+    exe, new = tmp_path / "MonoBotUploader.exe", tmp_path / "MonoBotUploader.exe.new"
+    exe.write_bytes(b"old")
+    new.write_bytes(b"new")
+    updater.swap(str(exe), str(new))
+    assert exe.read_bytes() == b"new"
+    updater.remove_leftovers(str(exe))
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["MonoBotUploader.exe"]

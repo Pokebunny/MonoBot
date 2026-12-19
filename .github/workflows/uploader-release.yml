@@ -1,0 +1,40 @@
+name: Uploader release
+
+# Push a tag uploader-v<VERSION> (VERSION in uploader/monobot_uploader.py) to
+# build the Windows app and publish it. Installed apps update to the newest
+# such release (uploader/updater.py).
+on:
+  push:
+    tags: ["uploader-v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: uploader
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: The tag matches VERSION
+        run: |
+          version=$(python -c "import monobot_uploader; print(monobot_uploader.VERSION)")
+          test "uploader-v$version" = "$GITHUB_REF_NAME" || { echo "VERSION is $version, tag is $GITHUB_REF_NAME"; exit 1; }
+      - name: Build
+        run: |
+          pip install -r requirements-app.txt
+          python build_app.py
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/MonoBotUploader.exe dist/MonoBotUploader.exe.sha256 \
+            --title "MonoBot Uploader ${GITHUB_REF_NAME#uploader-}" \
+            --notes "Download MonoBotUploader.exe and run it; installed copies update themselves." \
+            --latest

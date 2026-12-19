@@ -17,8 +17,8 @@ jobs:
         run: uv run pytest tests -q
       - name: Lint
         run: |
-          uvx ruff check main scripts tests
-          uvx ruff format --check main scripts tests
+          uvx ruff check main scripts tests uploader
+          uvx ruff format --check main scripts tests uploader
 
   deploy:
     # Deploys only on a push to main (merges included), never on PRs, and

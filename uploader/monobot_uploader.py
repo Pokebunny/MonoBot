@@ -441,7 +441,7 @@ def main(argv=None) -> int:
     try:
         logger.info("Uploading as %s", check_token(config["server_url"], config["token"]))
     except BadToken:
-        logger.error("The server doesn't know this token. Get a new one with /uploadtoken.")
+        logger.error("The server doesn't know this token. Get a new one with /uploadtoken new.")
         return 1
     except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
         logger.warning("Can't reach %s right now (%s); will keep trying", config["server_url"], e)
@@ -464,7 +464,7 @@ def main(argv=None) -> int:
             uploader.scan()
             time.sleep(POLL_SECONDS)
     except BadToken:
-        logger.error("The server stopped accepting this token. Get a new one with /uploadtoken.")
+        logger.error("The server stopped accepting this token. Get a new one with /uploadtoken new.")
         return 1
     except KeyboardInterrupt:
         return 0

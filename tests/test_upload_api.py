@@ -10,7 +10,7 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from cogs import replays
 from cogs.replays import Replays
-from cogs.uploads import make_app
+from cogs.uploads import Uploads, make_app
 from community import Communities
 from conftest import make_player
 from models.config import BotConfig
@@ -102,6 +102,32 @@ def test_an_unknown_token_is_refused(bot, monkeypatch):
 def test_a_new_token_replaces_the_old(bot):
     bot.communities.home.store.new_upload_token(UPLOADER)
     assert _call(bot, "GET", "/v1/me")[0] == 401
+
+
+def _uploadtoken(bot, action=None, uid=UPLOADER):
+    sent = []
+
+    async def send(text, **kwargs):
+        sent.append(text)
+
+    ctx = SimpleNamespace(author=SimpleNamespace(id=int(uid)), interaction=object(), send=send)
+    asyncio.run(Uploads.uploadtoken.callback(Uploads(bot.client), ctx, action))
+    return sent[0]
+
+
+def test_asking_again_shows_the_setup_without_replacing_the_token(bot):
+    reply = _uploadtoken(bot)
+    assert "/uploadtoken new" in reply and "--token" not in reply
+    assert _call(bot, "GET", "/v1/me")[0] == 200
+
+
+def test_new_replaces_the_token(bot):
+    assert "--token" in _uploadtoken(bot, "new")
+    assert _call(bot, "GET", "/v1/me")[0] == 401
+
+
+def test_a_first_request_gets_a_token(bot):
+    assert "--token" in _uploadtoken(bot, uid="5001")
 
 
 def test_a_game_with_six_bgh_members_goes_to_bgh(bot, monkeypatch):

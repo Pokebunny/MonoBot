@@ -63,8 +63,9 @@ To check it's working, open `%USERPROFILE%\.monobot_uploader.log`. To stop
 it, end `pythonw.exe` in Task Manager (and delete the shortcut to stop it
 starting at login).
 
-Uploads count toward your Chronicler achievement. `/uploadtoken` again gives
-you a new token and turns off the old one; `/uploadtoken revoke` turns it off.
+Uploads count toward your Chronicler achievement. Once you have a token,
+`/uploadtoken` just shows these links; `/uploadtoken new` gives you a new token
+and turns off the old one; `/uploadtoken revoke` turns it off.
 
 ## For admins
 

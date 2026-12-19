@@ -1324,6 +1324,10 @@ class MatchStore:
         self._conn.commit()
         return token
 
+    def has_upload_token(self, discord_id: str) -> bool:
+        row = self._conn.execute("SELECT 1 FROM upload_tokens WHERE discord_id = ?", (discord_id,)).fetchone()
+        return row is not None
+
     def upload_token_owner(self, token: str) -> str | None:
         row = self._conn.execute(
             "SELECT discord_id FROM upload_tokens WHERE token_hash = ?", (_token_hash(token),)

@@ -10,6 +10,7 @@ import logging
 import os
 import urllib.parse
 from types import SimpleNamespace
+from typing import Literal
 
 import discord
 from aiohttp import web
@@ -21,7 +22,7 @@ logger = logging.getLogger(__name__)
 MAX_REPLAY_BYTES = 10 * 1024 * 1024
 # sc2reader takes ~1-2s of CPU a replay; don't let a burst starve the bot.
 MAX_CONCURRENT_PARSES = 2
-BAD_TOKEN = {"error": "unknown token; get a new one with /uploadtoken"}
+BAD_TOKEN = {"error": "unknown token; get a new one with /uploadtoken new"}
 UPLOADER_DOWNLOAD = "https://raw.githubusercontent.com/Pokebunny/MonoBot/main/uploader/monobot_uploader.py"
 UPLOADER_README = "https://github.com/Pokebunny/MonoBot/blob/main/uploader/README.md"
 
@@ -111,26 +112,41 @@ class Uploads(commands.Cog):
         if self.runner is not None:
             await self.runner.cleanup()
 
-    @commands.hybrid_command(help="get a token for the automatic replay uploader (sent privately)")
+    @commands.hybrid_command(help="set up the automatic replay uploader; `new` replaces your token (sent privately)")
     @commands.cooldown(1, 30, commands.BucketType.user)
-    async def uploadtoken(self, ctx, action: str | None = None):
+    async def uploadtoken(self, ctx, action: Literal["new", "revoke"] | None = None):
         store = self.client.communities.home.store
-        if action is not None and action.lower() == "revoke":
-            revoked = store.revoke_upload_token(str(ctx.author.id))
+        uid = str(ctx.author.id)
+        if action == "revoke":
+            revoked = store.revoke_upload_token(uid)
             await ctx.send("Your upload token is revoked." if revoked else "You don't have an upload token.")
             return
         config = self.client.communities.config.upload_api
         if config.port is None:
             await ctx.send("The replay upload API isn't turned on for this bot.")
             return
-        token = store.new_upload_token(str(ctx.author.id))
+        links = (
+            f"Download the uploader (right-click → Save link as): <{UPLOADER_DOWNLOAD}>\n"
+            f"Setup help: <{UPLOADER_README}>\n"
+        )
+        # Tokens are stored hashed, so an existing one can't be shown again;
+        # replacing it unasked would break the uploader already running on it.
+        if action is None and store.has_upload_token(uid):
+            await ctx.send(
+                "You already have an uploader token, and the uploader saved it — in its folder, "
+                "`python monobot_uploader.py` is all you need.\n"
+                + links
+                + "New computer or lost it? `/uploadtoken new` makes a fresh token (the old one stops working).",
+                ephemeral=True,
+            )
+            return
+        token = store.new_upload_token(uid)
         server = config.public_url or "<ask an admin for the server address>"
         text = (
             "Your replay uploader token (it replaces any earlier one; keep it private):\n"
             f"```\npython monobot_uploader.py --server {server} --token {token}\n```"
-            f"Download the uploader (right-click → Save link as): <{UPLOADER_DOWNLOAD}>\n"
-            f"Setup help: <{UPLOADER_README}>\n"
-            "Run the command in the folder you saved it to. `/uploadtoken revoke` turns the token off."
+            + links
+            + "Run the command in the folder you saved it to. `/uploadtoken revoke` turns the token off."
         )
         if ctx.interaction is not None:
             await ctx.send(text, ephemeral=True)
@@ -138,8 +154,8 @@ class Uploads(commands.Cog):
         try:
             await ctx.author.send(text)
         except discord.Forbidden:
-            store.revoke_upload_token(str(ctx.author.id))
-            await ctx.send("I couldn't DM you. Use `/uploadtoken` instead, or open your DMs.")
+            store.revoke_upload_token(uid)
+            await ctx.send("I couldn't DM you. Use `/uploadtoken new` instead, or open your DMs.")
             return
         if ctx.guild is not None:
             await ctx.send("Sent you a DM with your upload token.")

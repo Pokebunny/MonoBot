@@ -13,6 +13,7 @@ import os
 import secrets
 import sqlite3
 import sys
+import threading
 from collections import Counter
 from typing import NamedTuple
 
@@ -606,7 +607,9 @@ class MatchStore:
         os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
         self._db_path = db_path
         self._links = links or SharedLinks(db_path)
-        self._conn = sqlite3.connect(db_path)
+        # Community.ready rebuilds caches on a worker thread; SQLite serializes
+        # the connection, and _lock/_games_lock guard this object's own state.
+        self._conn = sqlite3.connect(db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")
         # Several connections share the links DB, so a write can meet a lock.
@@ -626,6 +629,8 @@ class MatchStore:
             self._migrate()
         if not self._links.held_by(db_path):
             self._adopt_own_links()
+        self._lock = threading.Lock()
+        self._games_lock = threading.Lock()
         self._changes = 0
         self._outside_version = self._data_version()
         # (change number, games in play order, id -> game); see all_matches.
@@ -637,9 +642,14 @@ class MatchStore:
     def _note_outside_writes(self) -> None:
         """Count other connections' commits (e.g. reparse_stored.py) as changes.
         data_version ignores this connection's own."""
-        version = self._data_version()
-        if version != self._outside_version:
-            self._outside_version = version
+        with self._lock:
+            version = self._data_version()
+            if version != self._outside_version:
+                self._outside_version = version
+                self._changes += 1
+
+    def _bump(self) -> None:
+        with self._lock:
             self._changes += 1
 
     @property
@@ -726,7 +736,7 @@ class MatchStore:
                 return IngestResult("duplicate", existing["id"], dropped_hash=file_hash)
             self._replace_match(existing["id"], match, file_hash, existing["content_key"], uploaded_by)
             self.bind_handles_from_match(match)
-            self._changes += 1
+            self._bump()
             return IngestResult("updated", existing["id"], dropped_hash=existing["file_hash"])
 
         try:
@@ -747,7 +757,7 @@ class MatchStore:
         self._insert_players(match_id, match)
         self._conn.commit()
         self.bind_handles_from_match(match)
-        self._changes += 1
+        self._bump()
         return IngestResult("inserted", match_id)
 
     def find_game(self, match: MonobattleMatch) -> sqlite3.Row | None:
@@ -888,7 +898,7 @@ class MatchStore:
         """Delete matches (players cascade); the next reconcile revokes badges."""
         cur = self._conn.executemany("DELETE FROM matches WHERE id = ?", [(i,) for i in match_ids])
         self._conn.commit()
-        self._changes += 1
+        self._bump()
         return cur.rowcount
 
     def file_hashes(self) -> set[str]:
@@ -917,7 +927,7 @@ class MatchStore:
         if row["approved"]:
             match = match.model_copy(update={"approved": True})
         self._replace_match(row["id"], match, file_hash, row["content_key"], row["uploaded_by"])
-        self._changes += 1
+        self._bump()
         return True
 
     # -- map versions ----------------------------------------------------
@@ -932,7 +942,7 @@ class MatchStore:
             (map_hash, version.name if version else None, version.author if version else None),
         )
         self._conn.commit()
-        self._changes += 1
+        self._bump()
 
     def unresolved_map_hashes(self) -> list[str]:
         """Map versions seen in history that have never been looked up."""
@@ -956,7 +966,7 @@ class MatchStore:
             [(seed, file_hash) for file_hash, seed in seeds.items()],
         )
         self._conn.commit()
-        self._changes += 1
+        self._bump()
         return cur.rowcount
 
     def map_hash_samples(self) -> list[tuple[str, str]]:
@@ -1142,7 +1152,7 @@ class MatchStore:
             return 0
         cur = self._conn.executemany("DELETE FROM achievement_unlocks WHERE handle = ? AND key = ?", rows)
         self._conn.commit()
-        self._changes += 1
+        self._bump()
         return cur.rowcount
 
     def unlocks_for(self, handles: list[str]) -> list[tuple[str, str]]:
@@ -1213,7 +1223,7 @@ class MatchStore:
             (winning_team, winning_team, match_id),
         )
         self._conn.commit()
-        self._changes += 1
+        self._bump()
 
     # -- reads -----------------------------------------------------------
 
@@ -1234,7 +1244,7 @@ class MatchStore:
                 "ON CONFLICT(discord_id) DO UPDATE SET level = excluded.level, set_at = datetime('now')",
                 (discord_id, level),
             )
-        self._changes += 1
+        self._bump()
 
     def skill_levels_by_handle(self) -> dict[str, str]:
         """Each linked account's owner's reported level, by toon_handle."""
@@ -1377,14 +1387,17 @@ class MatchStore:
         self, force: bool = False
     ) -> tuple[int, list[tuple[int, MonobattleMatch]], dict[int, MonobattleMatch]]:
         self._note_outside_writes()
-        if force or self._games is None or self._games[0] != self._changes:
-            players: dict[int, list[sqlite3.Row]] = {}
-            for p in self._conn.execute("SELECT * FROM match_players ORDER BY match_id, team, name"):
-                players.setdefault(p["match_id"], []).append(p)
-            rows = self._conn.execute("SELECT * FROM matches ORDER BY played_at, id").fetchall()
-            games = [(row["id"], self._build_match(row, players.get(row["id"], []))) for row in rows]
-            self._games = (self._changes, games, dict(games))
-        return self._games
+        with self._games_lock:
+            # Read before building: a write meanwhile must leave this stale.
+            changes = self._changes
+            if force or self._games is None or self._games[0] != changes:
+                players: dict[int, list[sqlite3.Row]] = {}
+                for p in self._conn.execute("SELECT * FROM match_players ORDER BY match_id, team, name").fetchall():
+                    players.setdefault(p["match_id"], []).append(p)
+                rows = self._conn.execute("SELECT * FROM matches ORDER BY played_at, id").fetchall()
+                games = [(row["id"], self._build_match(row, players.get(row["id"], []))) for row in rows]
+                self._games = (changes, games, dict(games))
+            return self._games
 
     def match_numbers(self) -> dict[int, int]:
         """id -> game number (place in play order, from #1). A late old upload
@@ -1459,7 +1472,7 @@ class MatchStore:
                 "INSERT INTO seasons (name, started_at, carryover, seed_sigma) VALUES (?, ?, ?, ?)",
                 (name, now, carryover, seed_sigma),
             )
-        self._changes += 1
+        self._bump()
         return Season(cur.lastrowid, name, now, None, carryover, seed_sigma)
 
     def pending_confirmations(self, confidence_gate: float, min_duration: int) -> list[tuple[int, MonobattleMatch]]:

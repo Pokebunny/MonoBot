@@ -19,6 +19,7 @@ from services.achievements.core import (
     is_secret,
 )
 from services.achievements.specs import SPECS, SPECS_BY_KEY
+from services.rating import StoreCache, merge_map_of
 
 logger = logging.getLogger(__name__)
 
@@ -187,25 +188,19 @@ class AchievementBook:
         return counts
 
 
-class AchievementCache:
-    """An AchievementBook derived from a match store, rebuilt only when the
-    store changes (same pattern as RatingCache)."""
-
-    def __init__(self, store):
-        self._store = store
-        self._book: AchievementBook | None = None
-        self._version = -1
+class AchievementCache(StoreCache):
+    """An AchievementBook derived from a match store."""
 
     def book(self) -> AchievementBook:
-        if self._book is None or self._version != self._store.change_count:
-            merge_map = self._store.merge_map() if hasattr(self._store, "merge_map") else None
-            epoch = self._store.achievement_epoch() if hasattr(self._store, "achievement_epoch") else None
-            map_names = self._store.map_version_names() if hasattr(self._store, "map_version_names") else None
-            self._book = AchievementBook.from_matches(
-                (m for _, m in self._store.all_matches()), merge_map, epoch, map_names
+        def build():
+            store = self._store
+            epoch = store.achievement_epoch() if hasattr(store, "achievement_epoch") else None
+            map_names = store.map_version_names() if hasattr(store, "map_version_names") else None
+            return AchievementBook.from_matches(
+                (m for _, m in store.all_matches()), merge_map_of(store), epoch, map_names
             )
-            self._version = self._store.change_count
-        return self._book
+
+        return self._get(build)
 
 
 # -- the unlock ledger (what players actually hold) -----------------------

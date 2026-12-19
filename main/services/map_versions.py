@@ -18,7 +18,7 @@ _ARCADE_PREFIXES = ("Monobattle LotV - ", "Monobattle - ")
 def resolve_pending(store) -> list[MapVersion]:
     """Fetch and cache every unfetched map version (failures too); returns the
     ones that named a map. Blocking, for scripts — the bot uses
-    resolve_pending_async (sqlite connections are thread-bound)."""
+    resolve_pending_async, which keeps the downloads off the event loop."""
     resolved = []
     for map_hash in store.unresolved_map_hashes():
         version = replay_parser.fetch_map_version(map_hash)

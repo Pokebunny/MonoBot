@@ -1,6 +1,7 @@
 """Communities: one ladder per Discord server (see CLAUDE.md). Unconfigured
 servers get none, so an invite doesn't quietly start a ladder."""
 
+import asyncio
 import datetime as dt
 import logging
 import os
@@ -29,6 +30,47 @@ class Community:
         self.duos = DuoCache(store)
         self.units = UnitCache(store)
         self.pick_boards = PickCache(store)
+        # The store's change count each stage of ready() last built at.
+        self._core_built = -1
+        self._all_built = -1
+        self._warming: asyncio.Task | None = None
+        self._stage_done = asyncio.Event()
+
+    async def ready(self, everything: bool = True) -> None:
+        """Bring the caches up to date on a worker thread, so a rebuild (many
+        seconds on a ladder of thousands) doesn't freeze the bot. Uploads pass
+        everything=False: they need only ratings and achievements."""
+        target = self.store.change_count
+        while (self._all_built if everything else self._core_built) < target:
+            self.refresh()
+            await self._stage_done.wait()
+
+    def refresh(self) -> None:
+        """Start bringing the caches up to date in the background."""
+        if self._warming is None or self._warming.done():
+            self._warming = asyncio.get_running_loop().create_task(self._warm())
+
+    async def _warm(self) -> None:
+        # Every cache, not just the ones asked for: built here they cost the
+        # bot nothing, where a command rebuilding one froze it for seconds.
+        stages = (
+            ("core", (self.ratings.book, self.achievements.book)),
+            ("all", (self.duos.records, self.units.units, self.pick_boards.boards)),
+        )
+        while self._all_built < (target := self.store.change_count):
+            for stage, builds in stages:
+                try:
+                    await asyncio.to_thread(lambda: [build() for build in builds])
+                except Exception:
+                    # Marked built anyway, so nobody waits forever; a command
+                    # then rebuilds for itself and reports the error.
+                    logger.exception("Rebuilding community %s's stats failed", self.guild_id)
+                if stage == "core":
+                    self._core_built = target
+                else:
+                    self._all_built = target
+                self._stage_done.set()
+                self._stage_done = asyncio.Event()
 
     def watched_channels(self) -> set[int]:
         return set(self.config.replays_channel_ids)
@@ -148,6 +190,12 @@ class CommunityCog(commands.Cog):
         if self.client.communities.for_guild(ctx.guild) is None:
             raise NotACommunity(ctx)
         return True
+
+    async def cog_before_invoke(self, ctx):
+        # Runs before the bot-wide hook that defers slash commands, and a
+        # rebuild can outlast Discord's 3 seconds.
+        await ctx.defer_slash()
+        await self.client.communities.for_guild(ctx.guild).ready()
 
 
 def _guild_of(where):

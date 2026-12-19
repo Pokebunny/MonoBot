@@ -3,9 +3,7 @@ map, caching it per version, and labelling matches with it."""
 
 import asyncio
 import datetime
-import sqlite3
 
-import pytest
 from conftest import make_match, make_player
 from models.replay import MapVersion
 from services import map_versions
@@ -140,18 +138,6 @@ class TestResolveFromTheBot:
         monkeypatch.setattr(map_versions.replay_parser, "fetch_map_version", lambda h: None)
         assert asyncio.run(map_versions.resolve_pending_async(store)) == []
         assert store.unresolved_map_hashes() == []
-
-    def test_blocking_resolver_cannot_be_thrown_at_a_worker_thread(self, store):
-        """Why resolve_pending_async exists: handing the whole store to
-        asyncio.to_thread raises, which once took the match summary down with
-        it (the upload posted nothing at all)."""
-        store.ingest(_match(map_hash=ASHEN), hash_replay(b"a"))
-
-        async def off_thread():
-            await asyncio.to_thread(map_versions.resolve_pending, store)
-
-        with pytest.raises(sqlite3.ProgrammingError):
-            asyncio.run(off_thread())
 
 
 class TestGrouping:

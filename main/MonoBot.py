@@ -63,6 +63,7 @@ async def on_ready():
     for community in bot.communities.all():
         for problem in community.config_problems(bot):
             logger.warning("Config for community %s: %s", community.guild_id, problem)
+        community.refresh()  # build the stats now, not on the first command
 
 
 @bot.before_invoke

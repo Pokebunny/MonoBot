@@ -365,6 +365,7 @@ class Replays(CommunityCog):
 
     async def announce_reconcile(self):
         try:
+            await self.community.ready(everything=False)
             granted, revoked = achievements.reconcile(self.store, self.achievements)
         except Exception:
             logger.exception("Achievement reconcile on startup failed")
@@ -519,10 +520,15 @@ class Replays(CommunityCog):
                 await channel.send(embed=match_embeds.duplicate_notice(match.file_name))
             return result
 
-        # Deltas in the season the game was played in, not the open one.
+        # Deltas in the season the game was played in, not the open one. Off
+        # the event loop: it walks the season (and may load every game).
         season = self.store.season_containing(match.played_at.isoformat())
-        history = self.store.season_matches(season) if season else self.store.all_matches()
-        deltas = match_rating_deltas(history, result.match_id, start=season_start(self.store, season))
+
+        def season_deltas():
+            history = self.store.season_matches(season) if season else self.store.all_matches()
+            return match_rating_deltas(history, result.match_id, start=season_start(self.store, season))
+
+        deltas = await asyncio.to_thread(season_deltas)
         # A map lookup failure must never block the summary.
         try:
             await map_versions.resolve_pending_async(self.store)
@@ -568,6 +574,7 @@ class Replays(CommunityCog):
             else:
                 await send_with_retry(channel, embed=embed)
         finally:
+            await self.community.ready(everything=False)
             pre_discovered = self.store.discovered_keys()  # before grant, to spot community-first secrets
             unlocks = achievements.grant_new_unlocks(self.store, self.achievements, match)
             unlocks += self._chronicler_unlock(author, match)
@@ -641,6 +648,7 @@ class Replays(CommunityCog):
             await map_versions.resolve_pending_async(self.store)
         except Exception:
             logger.exception("Could not resolve maps after a zip upload")
+        await self.community.ready(everything=False)
         granted, revoked = achievements.reconcile(self.store, self.achievements)
         sweep = None
         if granted or revoked:

@@ -2,6 +2,7 @@
 
 import itertools
 import logging
+import threading
 
 from models.rating import DuoRecord, PlayerRating, UnitRating
 from models.replay import MonobattleMatch
@@ -424,16 +425,33 @@ def season_book(store, season, by_race: bool = False, mode: str | None = None) -
     return season_start(store, season, by_race, mode).replay(_in_mode(matches, mode))
 
 
-class RatingCache:
+class StoreCache:
+    """A value derived from a store, rebuilt when the store changes. Locked:
+    Community.ready builds caches on a worker thread while commands read them."""
+
+    def __init__(self, store):
+        self._store = store
+        self._value = None
+        self._key = None
+        self._lock = threading.RLock()
+
+    def _get(self, build, extra=None):
+        with self._lock:
+            # Taken before building, so a write during the build leaves it stale.
+            key = (self._store.change_count, extra)
+            if self._value is None or self._key != key:
+                self._value = build()
+                self._key = key
+            return self._value
+
+
+class RatingCache(StoreCache):
     """The current season's RatingBook (or career's), rebuilt when the store
     changes or the season turns over."""
 
     def __init__(self, store, career: bool = False):
-        self._store = store
+        super().__init__(store)
         self._career = career
-        self._book: RatingBook | None = None
-        self._version = -1
-        self._season_id: int | None = None
 
     def _season(self):
         if self._career or not hasattr(self._store, "current_season"):
@@ -442,59 +460,31 @@ class RatingCache:
 
     def book(self) -> RatingBook:
         season = self._season()
-        season_id = season.id if season else None
-        if self._book is None or self._version != self._store.change_count or self._season_id != season_id:
-            self._book = season_book(self._store, season)
-            self._version = self._store.change_count
-            self._season_id = season_id
-        return self._book
+        return self._get(lambda: season_book(self._store, season), season.id if season else None)
 
 
-class DuoCache:
-    """Career-wide duo_records (a season holds too few games per pair), rebuilt
-    when the store changes."""
+def merge_map_of(store) -> dict[str, str] | None:
+    return store.merge_map() if hasattr(store, "merge_map") else None
 
-    def __init__(self, store):
-        self._store = store
-        self._records: dict[tuple[str, str], DuoRecord] | None = None
-        self._version = -1
+
+class DuoCache(StoreCache):
+    """Career-wide duo_records (a season holds too few games per pair)."""
 
     def records(self) -> dict[tuple[str, str], DuoRecord]:
-        if self._records is None or self._version != self._store.change_count:
-            merge_map = self._store.merge_map() if hasattr(self._store, "merge_map") else None
-            self._records = duo_records((m for _, m in self._store.all_matches()), merge_map)
-            self._version = self._store.change_count
-        return self._records
+        return self._get(lambda: duo_records((m for _, m in self._store.all_matches()), merge_map_of(self._store)))
 
 
-class PickCache:
-    """Every unit's career player board, rebuilt when the store (or a link)
-    changes."""
-
-    def __init__(self, store):
-        self._store = store
-        self._boards: dict[str, list[PlayerRating]] | None = None
-        self._version = -1
+class PickCache(StoreCache):
+    """Every unit's career player board (a link change counts as a change)."""
 
     def boards(self) -> dict[str, list[PlayerRating]]:
-        if self._boards is None or self._version != self._store.change_count:
-            matches = (m for _, m in self._store.all_matches())
-            self._boards = pick_ratings(season_start(self._store, None), matches)
-            self._version = self._store.change_count
-        return self._boards
+        return self._get(
+            lambda: pick_ratings(season_start(self._store, None), (m for _, m in self._store.all_matches()))
+        )
 
 
-class UnitCache:
-    """Career-wide unit_ratings, rebuilt when the store changes."""
-
-    def __init__(self, store):
-        self._store = store
-        self._units: dict[str, UnitRating] | None = None
-        self._version = -1
+class UnitCache(StoreCache):
+    """Career-wide unit_ratings."""
 
     def units(self) -> dict[str, UnitRating]:
-        if self._units is None or self._version != self._store.change_count:
-            merge_map = self._store.merge_map() if hasattr(self._store, "merge_map") else None
-            self._units = unit_ratings((m for _, m in self._store.all_matches()), merge_map)
-            self._version = self._store.change_count
-        return self._units
+        return self._get(lambda: unit_ratings((m for _, m in self._store.all_matches()), merge_map_of(self._store)))

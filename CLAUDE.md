@@ -40,7 +40,10 @@ Code lives under `main/`. Environment and dependencies are managed with **uv**
   `self = self.at(ctx)`, which binds a per-call copy holding that community's
   `store`/`ratings`/`achievements`/`duos`/`units`/`pick_boards` (helpers and view callbacks
   closing over `self` then read the right ladder); listeners and loops bind
-  with `self.at(community)`. Matchmaking keeps a `Lobby` per community and its
+  with `self.at(community)`. Those caches are `rating.StoreCache`s, rebuilt on a
+  worker thread by `Community.ready()` (every `CommunityCog` command awaits it
+  first; uploads await only ratings and achievements), so the store and caches
+  must stay safe to read from another thread. Matchmaking keeps a `Lobby` per community and its
   persistent views take `lobby_for(guild)`. Daily jobs use
   `community.start_daily` — one loop per community, since `tasks.loop`
   dedupes times by wall clock across timezones. Never construct a

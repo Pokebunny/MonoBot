@@ -39,7 +39,7 @@ SETTLE_SECONDS = 5
 MAX_BYTES = 10 * 1024 * 1024
 RETRY_DELAYS = (5, 30, 120)
 # The app's release tag is uploader-v<VERSION>; CI checks they match.
-VERSION = "2.0.0"
+VERSION = "2.0.1"
 USER_AGENT = f"MonoBotUploader/{VERSION}"
 # A setup code is the server and token in one paste: SETUP_CODE_PREFIX +
 # base64url("<server> <token>"). The bot's /uploadtoken makes them.

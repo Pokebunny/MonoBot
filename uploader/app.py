@@ -3,7 +3,7 @@ into one exe by .github/workflows/uploader-release.yml.
 
 The first run copies the exe to INSTALL_DIR and restarts from there, so
 startup and updates don't depend on where it was downloaded; it then asks for
-the setup code from /uploadtoken and starts with Windows. Settings and log
+the setup code from /uploader and starts with Windows. Settings and log
 are the script's (~/.monobot_uploader.*), so switching from the script keeps
 the upload history. --portable skips installing and autostart."""
 
@@ -139,7 +139,7 @@ def ask_setup(first_run: bool) -> dict | None:
     frame.grid()
     ttk.Label(
         frame,
-        text="In Discord, run /uploadtoken and paste the setup code it sends you (it starts with MB1-).",
+        text="In Discord, run /uploader and paste the setup code it sends you (it starts with MB1-).",
         wraplength=420,
     ).grid(sticky="w")
     entry = ttk.Entry(frame, width=64)
@@ -168,7 +168,7 @@ def ask_setup(first_run: bool) -> dict | None:
         try:
             user = core.check_token(*parsed)
         except core.BadToken:
-            say("The bot doesn't know that code. Run /uploadtoken new in Discord for a fresh one.")
+            say("The bot doesn't know that code. Run /uploader new in Discord for a fresh one.")
             return
         except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
             say(f"Couldn't reach the bot ({e}). Check your connection and try again.")
@@ -275,7 +275,7 @@ class App:
         logger.error("The bot stopped accepting this token")
         self.paused = True
         self.set_status("The bot refused the token: use Change setup code")
-        self.notify("The bot stopped accepting your token. Run /uploadtoken new in Discord, then Change setup code.")
+        self.notify("The bot stopped accepting your token. Run /uploader new in Discord, then Change setup code.")
 
     def update(self, manual: bool) -> bool:
         """Download a newer version and stop the tray so main() swaps it in."""

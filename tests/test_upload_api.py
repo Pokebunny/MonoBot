@@ -107,35 +107,35 @@ def test_a_new_token_replaces_the_old(bot):
     assert _call(bot, "GET", "/v1/me")[0] == 401
 
 
-def _uploadtoken(bot, action=None, uid=UPLOADER):
+def _uploader(bot, action=None, uid=UPLOADER):
     sent = []
 
     async def send(text, **kwargs):
         sent.append(text)
 
     ctx = SimpleNamespace(author=SimpleNamespace(id=int(uid)), interaction=object(), send=send)
-    asyncio.run(Uploads.uploadtoken.callback(Uploads(bot.client), ctx, action))
+    asyncio.run(Uploads.uploader.callback(Uploads(bot.client), ctx, action))
     return sent[0]
 
 
 def test_asking_again_shows_the_setup_without_replacing_the_token(bot):
-    reply = _uploadtoken(bot)
-    assert "/uploadtoken new" in reply and "--token" not in reply
+    reply = _uploader(bot)
+    assert "/uploader new" in reply and "--token" not in reply
     assert _call(bot, "GET", "/v1/me")[0] == 200
 
 
 def test_new_replaces_the_token(bot):
-    assert "--token" in _uploadtoken(bot, "new")
+    assert "--token" in _uploader(bot, "new")
     assert _call(bot, "GET", "/v1/me")[0] == 401
 
 
 def test_a_first_request_gets_a_token(bot):
-    assert "--token" in _uploadtoken(bot, uid="5001")
+    assert "--token" in _uploader(bot, uid="5001")
 
 
 def test_the_setup_code_holds_the_server_and_token(bot):
     bot.communities.config.upload_api.public_url = "https://up.example"
-    reply = _uploadtoken(bot, "new")
+    reply = _uploader(bot, "new")
     code = next(line for line in reply.splitlines() if line.startswith("MB1-"))
     server, token = monobot_uploader.parse_setup(code)
     assert server == "https://up.example" and _call(bot, "GET", "/v1/me", token)[0] == 200

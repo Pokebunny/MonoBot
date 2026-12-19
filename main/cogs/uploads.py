@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 MAX_REPLAY_BYTES = 10 * 1024 * 1024
 # sc2reader takes ~1-2s of CPU a replay; don't let a burst starve the bot.
 MAX_CONCURRENT_PARSES = 2
-BAD_TOKEN = {"error": "unknown token; get a new one with /uploadtoken new"}
+BAD_TOKEN = {"error": "unknown token; get a new one with /uploader new"}
 UPLOADER_DOWNLOAD = "https://raw.githubusercontent.com/Pokebunny/MonoBot/main/uploader/monobot_uploader.py"
 # Built and released by .github/workflows/uploader-release.yml.
 UPLOADER_APP = "https://github.com/Pokebunny/MonoBot/releases/latest/download/MonoBotUploader.exe"
@@ -121,9 +121,12 @@ class Uploads(commands.Cog):
         if self.runner is not None:
             await self.runner.cleanup()
 
-    @commands.hybrid_command(help="set up the automatic replay uploader; `new` replaces your token (sent privately)")
+    @commands.hybrid_command(
+        aliases=["uploadtoken"],
+        help="set up the automatic replay uploader; `new` replaces your token (sent privately)",
+    )
     @commands.cooldown(1, 30, commands.BucketType.user)
-    async def uploadtoken(self, ctx, action: Literal["new", "revoke"] | None = None):
+    async def uploader(self, ctx, action: Literal["new", "revoke"] | None = None):
         store = self.client.communities.home.store
         uid = str(ctx.author.id)
         if action == "revoke":
@@ -147,7 +150,7 @@ class Uploads(commands.Cog):
                 "tray and starts with Windows; with the script, `python monobot_uploader.py` in its folder "
                 "is all you need.\n"
                 + downloads
-                + "New computer or lost it? `/uploadtoken new` makes a fresh one (the old one stops working).",
+                + "New computer or lost it? `/uploader new` makes a fresh one (the old one stops working).",
                 ephemeral=True,
             )
             return
@@ -166,7 +169,7 @@ class Uploads(commands.Cog):
                 "Your uploader token (keep it private; it replaces any earlier one):\n"
                 f"```\npython monobot_uploader.py --server <ask an admin for the server address> --token {token}\n```"
             )
-        text = setup + downloads + "`/uploadtoken revoke` turns the token off."
+        text = setup + downloads + "`/uploader revoke` turns the token off."
         if ctx.interaction is not None:
             await ctx.send(text, ephemeral=True)
             return
@@ -174,7 +177,7 @@ class Uploads(commands.Cog):
             await ctx.author.send(text)
         except discord.Forbidden:
             store.revoke_upload_token(uid)
-            await ctx.send("I couldn't DM you. Use `/uploadtoken new` instead, or open your DMs.")
+            await ctx.send("I couldn't DM you. Use `/uploader new` instead, or open your DMs.")
             return
         if ctx.guild is not None:
             await ctx.send("Sent you a DM with your upload token.")

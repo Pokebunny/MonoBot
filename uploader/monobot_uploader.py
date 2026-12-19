@@ -6,7 +6,7 @@ library only, so it runs on any Python 3.10+.
     python monobot_uploader.py --server https://... --token ...   # first run saves both
     python monobot_uploader.py                                    # then just this
 
-Get the command (token included) from the bot with /uploadtoken. The bot
+Get the command (token included) from the bot with /uploader. The bot
 decides which server a game belongs to; this only finds and sends files.
 The Windows app (app.py) wraps this module. See README.md."""
 
@@ -39,10 +39,10 @@ SETTLE_SECONDS = 5
 MAX_BYTES = 10 * 1024 * 1024
 RETRY_DELAYS = (5, 30, 120)
 # The app's release tag is uploader-v<VERSION>; CI checks they match.
-VERSION = "2.0.1"
+VERSION = "2.0.2"
 USER_AGENT = f"MonoBotUploader/{VERSION}"
 # A setup code is the server and token in one paste: SETUP_CODE_PREFIX +
-# base64url("<server> <token>"). The bot's /uploadtoken makes them.
+# base64url("<server> <token>"). The bot's /uploader makes them.
 SETUP_CODE_PREFIX = "MB1-"
 
 
@@ -479,7 +479,7 @@ class Uploader:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Upload new monobattle replays to MonoBot.")
     parser.add_argument("--server", help="the upload server address (saved for next time)")
-    parser.add_argument("--token", help="your token from /uploadtoken (saved for next time)")
+    parser.add_argument("--token", help="your token from /uploader (saved for next time)")
     parser.add_argument("--folder", action="append", help="a replay folder to watch instead of the defaults (saved)")
     parser.add_argument("--backfill-days", type=float, help="also upload replays from the last N days")
     parser.add_argument("--once", action="store_true", help="scan once and exit")
@@ -496,7 +496,7 @@ def main(argv=None) -> int:
     if args.folder:
         config["folders"] = args.folder
     if not (config.get("server_url") and config.get("token")):
-        parser.error("no server/token saved yet: run the command /uploadtoken gives you")
+        parser.error("no server/token saved yet: run the command /uploader gives you")
     if "since" not in config and args.backfill_days is None and sys.stdin is not None and sys.stdin.isatty():
         answer = input("Upload all your existing monobattle replays too? [y/N] ")
         if answer.strip().lower().startswith("y"):
@@ -510,7 +510,7 @@ def main(argv=None) -> int:
     try:
         logger.info("Uploading as %s", check_token(config["server_url"], config["token"]))
     except BadToken:
-        logger.error("The server doesn't know this token. Get a new one with /uploadtoken new.")
+        logger.error("The server doesn't know this token. Get a new one with /uploader new.")
         return 1
     except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
         logger.warning("Can't reach %s right now (%s); will keep trying", config["server_url"], e)
@@ -533,7 +533,7 @@ def main(argv=None) -> int:
             uploader.scan()
             time.sleep(POLL_SECONDS)
     except BadToken:
-        logger.error("The server stopped accepting this token. Get a new one with /uploadtoken new.")
+        logger.error("The server stopped accepting this token. Get a new one with /uploader new.")
         return 1
     except KeyboardInterrupt:
         return 0

@@ -22,7 +22,7 @@ BGH, while a BGH game with one or two new, unlinked people still counts there.
 1. Download [MonoBotUploader.exe](https://github.com/Pokebunny/MonoBot/releases/latest/download/MonoBotUploader.exe)
    and run it. It's unsigned, so Windows may say it "protected your PC":
    click **More info → Run anyway**.
-2. In Discord, run `/uploadtoken`. Paste the setup code it sends you (it
+2. In Discord, run `/uploader`. Paste the setup code it sends you (it
    starts with `MB1-`) into the uploader's window. Leave "Also upload all my
    existing monobattle replays" ticked to send the games you already have.
 
@@ -36,7 +36,7 @@ Check for updates and Quit. It installs itself to
 
 Needs Python 3.10+ (python.org; on Windows tick "Add to PATH"). No packages.
 
-1. In Discord, run `/uploadtoken`. The bot privately replies with a command
+1. In Discord, run `/uploader`. The bot privately replies with a command
    containing your personal token.
 2. Run that command in the folder you saved
    [monobot_uploader.py](https://raw.githubusercontent.com/Pokebunny/MonoBot/main/uploader/monobot_uploader.py) to:
@@ -70,8 +70,8 @@ logs as `skipped, not a monobattle (1v1 on ...)`. A replay it can't read is
 sent anyway, so the bot decides.
 
 Uploads count toward your Chronicler achievement. Once you have a token,
-`/uploadtoken` just shows the download links; `/uploadtoken new` gives you a
-new one and turns off the old one; `/uploadtoken revoke` turns it off.
+`/uploader` just shows the download links; `/uploader new` gives you a
+new one and turns off the old one; `/uploader revoke` turns it off.
 
 ## For admins
 

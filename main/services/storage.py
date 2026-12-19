@@ -5,6 +5,7 @@ Schema changes: bump SCHEMA_VERSION, add to _MIGRATIONS and update _SCHEMA to
 match. Never rebuild the DB — player_links rows are user-written.
 """
 
+import contextlib
 import datetime
 import hashlib
 import json
@@ -14,6 +15,7 @@ import secrets
 import sqlite3
 import sys
 import threading
+import urllib.request
 from collections import Counter
 from typing import NamedTuple
 
@@ -607,9 +609,13 @@ class MatchStore:
         os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
         self._db_path = db_path
         self._links = links or SharedLinks(db_path)
-        # Community.ready rebuilds caches on a worker thread; SQLite serializes
-        # the connection, and _lock/_games_lock guard this object's own state.
-        self._conn = sqlite3.connect(db_path, check_same_thread=False)
+        # The creating thread's connection. Other threads (Community.ready's
+        # cache rebuilds) get a read-only one of their own: two threads on one
+        # connection mix up each other's rows.
+        self._owner = threading.get_ident()
+        self._main_conn = sqlite3.connect(db_path)
+        self._readers = threading.local()
+        self._reader_conns: list[sqlite3.Connection] = []
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")
         # Several connections share the links DB, so a write can meet a lock.
@@ -636,12 +642,41 @@ class MatchStore:
         # (change number, games in play order, id -> game); see all_matches.
         self._games: tuple[int, list[tuple[int, MonobattleMatch]], dict[int, MonobattleMatch]] | None = None
 
+    @property
+    def _conn(self) -> sqlite3.Connection:
+        if threading.get_ident() == self._owner:
+            return self._main_conn
+        conn = getattr(self._readers, "conn", None)
+        if conn is None:
+            conn = self._readers.conn = self._open_reader()
+        return conn
+
+    @_conn.setter
+    def _conn(self, conn: sqlite3.Connection) -> None:
+        self._main_conn = conn
+
+    def _open_reader(self) -> sqlite3.Connection:
+        def read_only(path: str) -> str:
+            return "file:" + urllib.request.pathname2url(os.path.abspath(path)) + "?mode=ro"
+
+        conn = sqlite3.connect(read_only(self._db_path), uri=True, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout = 10000")
+        if not self._links.held_by(self._db_path):
+            conn.execute(f"ATTACH DATABASE ? AS {LINKS_SCHEMA}", (read_only(self._links.db_path),))
+        with self._lock:
+            self._reader_conns.append(conn)
+        return conn
+
     def _data_version(self) -> int:
         return self._conn.execute("PRAGMA data_version").fetchone()[0]
 
     def _note_outside_writes(self) -> None:
         """Count other connections' commits (e.g. reparse_stored.py) as changes.
-        data_version ignores this connection's own."""
+        data_version ignores this connection's own, so only the owner's
+        connection can tell."""
+        if threading.get_ident() != self._owner:
+            return
         with self._lock:
             version = self._data_version()
             if version != self._outside_version:
@@ -714,7 +749,9 @@ class MatchStore:
             self._conn.commit()
 
     def close(self):
-        self._conn.close()
+        self._main_conn.close()
+        for conn in self._reader_conns:
+            conn.close()
 
     # -- writes ----------------------------------------------------------
 
@@ -1383,6 +1420,19 @@ class MatchStore:
             _, _, by_id = self._all_games(force=True)
         return [(i, by_id[i]) for i in ids]
 
+    @contextlib.contextmanager
+    def _read_snapshot(self):
+        """On a reader, one transaction, so a commit can't land between two
+        queries. The owner's connection may already be inside one."""
+        reader = threading.get_ident() != self._owner
+        if reader:
+            self._conn.execute("BEGIN")
+        try:
+            yield
+        finally:
+            if reader:
+                self._conn.execute("COMMIT")
+
     def _all_games(
         self, force: bool = False
     ) -> tuple[int, list[tuple[int, MonobattleMatch]], dict[int, MonobattleMatch]]:
@@ -1392,9 +1442,10 @@ class MatchStore:
             changes = self._changes
             if force or self._games is None or self._games[0] != changes:
                 players: dict[int, list[sqlite3.Row]] = {}
-                for p in self._conn.execute("SELECT * FROM match_players ORDER BY match_id, team, name").fetchall():
-                    players.setdefault(p["match_id"], []).append(p)
-                rows = self._conn.execute("SELECT * FROM matches ORDER BY played_at, id").fetchall()
+                with self._read_snapshot():
+                    for p in self._conn.execute("SELECT * FROM match_players ORDER BY match_id, team, name").fetchall():
+                        players.setdefault(p["match_id"], []).append(p)
+                    rows = self._conn.execute("SELECT * FROM matches ORDER BY played_at, id").fetchall()
                 games = [(row["id"], self._build_match(row, players.get(row["id"], []))) for row in rows]
                 self._games = (changes, games, dict(games))
             return self._games

@@ -3,6 +3,7 @@ worker thread, and never marked current for a game stored mid-build."""
 
 import asyncio
 import datetime
+import sqlite3
 import threading
 
 from community import Community
@@ -58,3 +59,22 @@ def test_a_game_stored_mid_build_leaves_the_cache_stale(store):
     first = cache.records()
     store.all_matches = real
     assert cache.records() is not first
+
+
+def test_other_threads_read_through_their_own_connection(store):
+    """One connection shared by two threads handed each other's rows (a row
+    from another query, mid-iteration); a worker thread's writes must fail
+    loudly rather than land."""
+    _game(store, 1)
+
+    def on_a_worker():
+        games = store.all_matches()
+        try:
+            store.record_map_version("abc", None)
+        except sqlite3.OperationalError:
+            return games, "refused"
+        return games, "written"
+
+    games, write = asyncio.run(asyncio.to_thread(on_a_worker))
+    assert len(games) == 1 and write == "refused"
+    assert store.all_matches()[0][0] == games[0][0]

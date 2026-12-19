@@ -43,7 +43,9 @@ Code lives under `main/`. Environment and dependencies are managed with **uv**
   with `self.at(community)`. Those caches are `rating.StoreCache`s, rebuilt on a
   worker thread by `Community.ready()` (every `CommunityCog` command awaits it
   first; uploads await only ratings and achievements), so the store and caches
-  must stay safe to read from another thread. Matchmaking keeps a `Lobby` per community and its
+  must stay safe to read from another thread (each thread reads through its
+  own read-only connection: threads sharing one get each other's rows).
+  Matchmaking keeps a `Lobby` per community and its
   persistent views take `lobby_for(guild)`. Daily jobs use
   `community.start_daily` — one loop per community, since `tasks.loop`
   dedupes times by wall clock across timezones. Never construct a
